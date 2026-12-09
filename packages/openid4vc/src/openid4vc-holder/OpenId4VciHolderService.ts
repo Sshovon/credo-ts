@@ -305,11 +305,15 @@ export class OpenId4VciHolderService {
 
         // TODO: we should allow providing allowed backends to OID4VC API so you can limit which
         // KMS backends can be used for DPOP
-        const supportedBackends = kms.supportedBackendsForOperation({
-          operation: 'sign',
-          algorithm: algorithm as Kms.KnownJwaSignatureAlgorithm,
-        })
-        return supportedBackends.length > 0
+        const knownAlgorithm = algorithm as Kms.KnownJwaSignatureAlgorithm
+        // A backend that can sign with an algorithm may not be able to create a key for it (e.g. one that only imports keys)
+        return (
+          kms.supportedBackendsForOperation({ operation: 'sign', algorithm: knownAlgorithm }).length > 0 &&
+          kms.supportedBackendsForOperation({
+            operation: 'createKey',
+            type: Kms.createKeyTypeForSigningAlgorithm(knownAlgorithm),
+          }).length > 0
+        )
       } catch {
         return false
       }

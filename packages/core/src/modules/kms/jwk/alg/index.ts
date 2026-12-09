@@ -8,4 +8,9 @@ export {
   assertAllowedKeyDerivationAlgForKey,
   supportedKeyDerivationAlgsForKey,
 } from './keyDerivation'
-export { allowedSigningAlgsForSigningKey, assertAllowedSigningAlgForKey, supportedSigningAlgsForKey } from './signing'
+export {
+  allowedSigningAlgsForSigningKey,
+  assertAllowedSigningAlgForKey,
+  createKeyTypeForSigningAlgorithm,
+  supportedSigningAlgsForKey,
+} from './signing'
