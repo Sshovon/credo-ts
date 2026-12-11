@@ -180,6 +180,31 @@ const generateX509StatusList = async (
   })
 }
 
+// Generates a status list JWT signed with a JWK, which its https `iss` publishes in `<iss>/.well-known/jwks.json`.
+const generateJwkStatusList = async (
+  agentContext: AgentContext,
+  key: PublicJwk,
+  { iss, kid, revokedIndexes = [] }: { iss: string; kid: string; revokedIndexes?: number[] }
+): Promise<string> => {
+  const statusList = new StatusList(
+    Array.from({ length: 24 }, (_, i) => (revokedIndexes.includes(i) ? 1 : 0)),
+    1
+  )
+
+  const { payload } = createHeaderAndPayload(
+    statusList,
+    { iss, sub: 'https://example.com/status-list', iat: Date.now() / 1000 },
+    { alg: 'ES256', typ: 'statuslist+jwt' }
+  )
+
+  const jwsService = agentContext.dependencyManager.resolve(JwsService)
+  return jwsService.createJwsCompact(agentContext, {
+    keyId: key.keyId,
+    payload: JwtPayload.fromJson(payload),
+    protectedHeaderOptions: { alg: 'ES256', typ: 'statuslist+jwt', kid },
+  })
+}
+
 describe('SdJwtVcService', () => {
   const verifierDid = 'did:key:zUC74VEqqhEHQcgv4zagSPkqFJxuNWuoBPKjJuHETEUeHLoSqWt92viSsmaWjy82y'
   let issuerDidUrl: string
@@ -1979,11 +2004,23 @@ describe('SdJwtVcService', () => {
       return sdJwtVcService.present(agent.context, { sdJwtVc: signed, presentationFrame: {} })
     }
 
+    const mockJwks = (origin: string, key: PublicJwk, kid: string) =>
+      nock(origin)
+        .get('/.well-known/jwks.json')
+        .reply(200, { keys: [{ ...key.toJson(), kid }] })
+
+    const trustStatusListIssuers = (trustedStatusListIssuers: string[]) =>
+      agent.context.dependencyManager.registerInstance(
+        SdJwtVcModuleConfig,
+        new SdJwtVcModuleConfig({ trustedStatusListIssuers })
+      )
+
     afterEach(() => {
       const x509ModuleConfig = agent.context.dependencyManager.resolve(X509ModuleConfig)
       agent.context.config.setTrustedIssuersForVerification(undefined)
       x509ModuleConfig.setTrustedCertificatesForVerification(undefined)
       x509ModuleConfig.setTrustedCertificates(undefined)
+      agent.context.dependencyManager.registerInstance(SdJwtVcModuleConfig, new SdJwtVcModuleConfig())
     })
 
     test('did: status list signed by the trusted issuer did is accepted', async () => {
@@ -2145,6 +2182,96 @@ describe('SdJwtVcService', () => {
       })
 
       expect(verificationResult.isValid).toBe(true)
+    })
+
+    test('x509: a JWK-signed status list from a trusted status list issuer is verified with its JWKS', async () => {
+      const issuance = await createSigningCertificate('Issuance')
+      const { key: statusKey } = await createSigningCertificate('Status')
+      trustStatusListIssuers(['https://example.com/'])
+
+      const presentation = await signX509CredentialWithStatus(issuance.certificate)
+      mockStatusList(
+        await generateJwkStatusList(agent.context, statusKey, { iss: 'https://example.com', kid: 'key-1' })
+      )
+      const jwks = mockJwks('https://example.com', statusKey, 'key-1')
+
+      const verificationResult = await sdJwtVcService.verify(agent.context, {
+        compactSdJwtVc: presentation,
+        trustedIssuers: [{ method: 'x509', issuance: [issuance.certificate.toString('base64')] }],
+      })
+
+      expect(verificationResult.isValid).toBe(true)
+      expect(jwks.isDone()).toBe(true)
+    })
+
+    test('x509: a revoked credential is rejected against a trusted JWK-signed status list', async () => {
+      const issuance = await createSigningCertificate('Issuance')
+      const { key: statusKey } = await createSigningCertificate('Status')
+      trustStatusListIssuers(['https://example.com'])
+
+      const presentation = await signX509CredentialWithStatus(issuance.certificate)
+      mockStatusList(
+        await generateJwkStatusList(agent.context, statusKey, {
+          iss: 'https://example.com',
+          kid: 'key-1',
+          revokedIndexes: [12],
+        })
+      )
+      mockJwks('https://example.com', statusKey, 'key-1')
+
+      const verificationResult = await sdJwtVcService.verify(agent.context, {
+        compactSdJwtVc: presentation,
+        trustedIssuers: [{ method: 'x509', issuance: [issuance.certificate.toString('base64')] }],
+      })
+
+      expect(verificationResult.isValid).toBe(false)
+      if (!verificationResult.isValid) {
+        expect(verificationResult.error?.message).toBe('Status is not valid')
+      }
+    })
+
+    test('x509: a JWK-signed status list from an issuer that is not trusted is rejected', async () => {
+      const issuance = await createSigningCertificate('Issuance')
+      const { key: statusKey } = await createSigningCertificate('Status')
+      trustStatusListIssuers(['https://status.example.org'])
+
+      const presentation = await signX509CredentialWithStatus(issuance.certificate)
+      mockStatusList(
+        await generateJwkStatusList(agent.context, statusKey, { iss: 'https://example.com', kid: 'key-1' })
+      )
+
+      const verificationResult = await sdJwtVcService.verify(agent.context, {
+        compactSdJwtVc: presentation,
+        trustedIssuers: [{ method: 'x509', issuance: [issuance.certificate.toString('base64')] }],
+      })
+
+      expect(verificationResult.isValid).toBe(false)
+      if (!verificationResult.isValid) {
+        expect(verificationResult.error?.message).toContain('the status list JWT has no x5c header')
+      }
+    })
+
+    test('x509: a trusted status list issuer is rejected when the status list URI has another origin', async () => {
+      const issuance = await createSigningCertificate('Issuance')
+      const { key: statusKey } = await createSigningCertificate('Status')
+      trustStatusListIssuers(['https://status.example.org'])
+
+      const presentation = await signX509CredentialWithStatus(issuance.certificate)
+      mockStatusList(
+        await generateJwkStatusList(agent.context, statusKey, { iss: 'https://status.example.org', kid: 'key-1' })
+      )
+      const jwks = mockJwks('https://status.example.org', statusKey, 'key-1')
+
+      const verificationResult = await sdJwtVcService.verify(agent.context, {
+        compactSdJwtVc: presentation,
+        trustedIssuers: [{ method: 'x509', issuance: [issuance.certificate.toString('base64')] }],
+      })
+
+      expect(verificationResult.isValid).toBe(false)
+      if (!verificationResult.isValid) {
+        expect(verificationResult.error?.message).toContain('have different origins')
+      }
+      expect(jwks.isDone()).toBe(false)
     })
 
     test('x509: an empty status certificates array rejects any status list', async () => {

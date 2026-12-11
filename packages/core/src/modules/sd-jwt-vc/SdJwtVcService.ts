@@ -744,6 +744,12 @@ export class SdJwtVcService {
         return getSdJwtVerifier(agentContext, signerJwk)(data, signatureBase64Url)
       }
 
+      // A JWK-signed status list from a configured issuer is verified with that issuer's JWKS.
+      const { trustedStatusListIssuers } = agentContext.dependencyManager.resolve(SdJwtVcModuleConfig)
+      if (!header.x5c?.length && isTrustedStatusListIssuer(data, trustedStatusListIssuers)) {
+        return this.verifyStatusListWithJwks(agentContext, data, signatureBase64Url, header)
+      }
+
       if (matchedTrustedIssuer.method === 'x509') {
         if (!credentialIssuerCertificateChain) {
           throw new SdJwtVcError('Missing credential issuer certificate chain for x509 status list verification.')
@@ -824,23 +830,28 @@ export class SdJwtVcService {
     }
   }
 
-  // Fetch `{iss}/.well-known/jwks.json` and verify by `kid`.
+  // Fetch `{iss}/.well-known/jwks.json` and verify by `kid`. `iss` must share the origin of the status list URI, which the
+  // credential issuer signed and the status list `sub` must equal, so the key comes from the host the issuer chose.
   private async verifyStatusListWithJwks(
     agentContext: AgentContext,
     data: string,
     signatureBase64Url: string,
     header: { alg?: string; kid?: string }
   ): Promise<boolean> {
-    const iss = JsonEncoder.fromBase64Url(data.split('.')[1]).iss
+    const { iss, sub } = JsonEncoder.fromBase64Url(data.split('.')[1])
     if (typeof iss !== 'string' || !header.kid) {
       throw new SdJwtVcError('Unable to verify status list with JWKS: missing `iss` or `kid`.')
     }
     if (!iss.startsWith('https://')) {
       throw new SdJwtVcError('Unable to verify status list with JWKS: `iss` must be an https URL.')
     }
+    if (urlOrigin(iss) !== urlOrigin(sub)) {
+      throw new SdJwtVcError(
+        `Unable to verify status list with JWKS: \`iss\` '${iss}' and the status list URI '${sub}' have different origins.`
+      )
+    }
 
-    const base = iss.endsWith('/') ? iss.slice(0, -1) : iss
-    const jwksUrl = `${base}/.well-known/jwks.json`
+    const jwksUrl = `${withoutTrailingSlash(iss)}/.well-known/jwks.json`
     const jwksResponse = await fetchWithTimeout(agentContext.config.agentDependencies.fetch, jwksUrl)
     if (!jwksResponse.ok) {
       throw new SdJwtVcError(`Failed to fetch JWKS from ${jwksUrl}`)
@@ -965,5 +976,28 @@ export class SdJwtVcService {
     }
 
     return typeMetadata
+  }
+}
+
+function urlOrigin(url: unknown): string | undefined {
+  try {
+    return typeof url === 'string' ? new URL(url).origin : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const withoutTrailingSlash = (url: string) => (url.endsWith('/') ? url.slice(0, -1) : url)
+
+function isTrustedStatusListIssuer(data: string, trustedIssuers: string[]): boolean {
+  if (trustedIssuers.length === 0) return false
+  try {
+    const { iss } = JsonEncoder.fromBase64Url(data.split('.')[1])
+    return (
+      typeof iss === 'string' &&
+      trustedIssuers.some((trusted) => withoutTrailingSlash(trusted) === withoutTrailingSlash(iss))
+    )
+  } catch {
+    return false
   }
 }

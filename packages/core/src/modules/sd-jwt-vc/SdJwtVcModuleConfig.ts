@@ -97,6 +97,13 @@ export interface SdJwtVcModuleConfigOptions {
    * @see {@link CustomStatusListFetcher}
    */
   customStatusListFetcher?: CustomStatusListFetcher
+
+  /**
+   * Issuers of status list JWTs signed with a JWK, as https URLs. A status list JWT without an `x5c` header whose `iss`
+   * is one of these is verified with the key matching its `kid` in `<iss>/.well-known/jwks.json`, whatever trusted
+   * issuer the credential matched. The status list URI must have the same origin as the `iss`.
+   */
+  trustedStatusListIssuers?: string[]
 }
 
 /**
@@ -115,5 +122,9 @@ export class SdJwtVcModuleConfig {
 
   public get customStatusListFetcher() {
     return this.options.customStatusListFetcher
+  }
+
+  public get trustedStatusListIssuers() {
+    return this.options.trustedStatusListIssuers ?? []
   }
 }
