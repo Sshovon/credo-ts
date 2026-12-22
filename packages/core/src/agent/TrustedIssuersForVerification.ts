@@ -1,4 +1,5 @@
 import type { Mdoc } from '../modules/mdoc/Mdoc'
+import type { MdocVerificationSessionRecord } from '../modules/mdoc/repository/MdocVerificationSessionRecord'
 import type { SdJwtVc } from '../modules/sd-jwt-vc'
 import type {
   W3cJsonLdVerifiableCredential,
@@ -72,6 +73,12 @@ export type VerificationTypeCredential = {
     | W3cV2JwtVerifiableCredential
     | W3cV2SdJwtVerifiableCredential
     | W3cV2DataIntegrityVerifiableCredential
+
+  /**
+   * The verification session the mdoc was presented for. Only set when verifying an ISO 18013-7
+   * Annex C (`org-iso-mdoc`) DC API response.
+   */
+  mdocVerificationSessionRecord?: MdocVerificationSessionRecord
 }
 
 /**

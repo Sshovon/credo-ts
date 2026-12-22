@@ -250,7 +250,7 @@ export class MdocDcApiService {
           const {
             documents: [{ trustedIssuanceChain }],
           } = await documentResponse.verify(agentContext, {
-            trustedCertificates: await this.getTrustedCertificatesForMdoc(agentContext, mdoc),
+            trustedCertificates: await this.getTrustedCertificatesForMdoc(agentContext, mdoc, verificationSession),
             sessionTranscriptOptions,
             now: options.now,
           })
@@ -304,9 +304,14 @@ export class MdocDcApiService {
    * `getTrustedIssuersForVerification` callback first, then the deprecated
    * `getTrustedCertificatesForVerification` callback, and only if neither returns anything the
    * statically configured trusted certificates. Both callbacks receive the certificate chain of
-   * the mdoc being verified, so trust can be decided per document.
+   * the mdoc being verified, so trust can be decided per document. The global callback also receives
+   * the verification session.
    */
-  private async getTrustedCertificatesForMdoc(agentContext: AgentContext, mdoc: Mdoc) {
+  private async getTrustedCertificatesForMdoc(
+    agentContext: AgentContext,
+    mdoc: Mdoc,
+    verificationSession: MdocVerificationSessionRecord
+  ) {
     const x509ModuleConfig = agentContext.dependencyManager.resolve(X509ModuleConfig)
     const certificateChain = mdoc.issuerSignedCertificateChain.map((certificate) =>
       X509Service.parseCertificate(agentContext, { encodedCertificate: certificate })
@@ -320,6 +325,7 @@ export class MdocDcApiService {
       verification: {
         type: 'credential',
         credential: mdoc,
+        mdocVerificationSessionRecord: verificationSession,
       },
     })
 

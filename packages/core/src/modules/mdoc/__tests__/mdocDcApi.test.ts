@@ -1569,6 +1569,54 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
       expect(contexts[0].verification).toEqual({ type: 'credential', credential: expect.any(Mdoc) })
     })
 
+    test('calls getTrustedIssuersForVerification with the verification session for every document', async () => {
+      const createTwoDocumentResponse = async () => {
+        const { verificationSession, request } = await agent.mdoc.createDcApiVerificationSession({
+          docRequests: [
+            { docType, nameSpaces: { [nameSpace]: { family_name: true } } },
+            { docType: otherDocType, nameSpaces: { [otherNameSpace]: { family_name: true } } },
+          ],
+        })
+        const resolved = await agent.mdoc.resolveDcApiRequest({ request, origin })
+        const response = await agent.mdoc.createDcApiResponse({
+          resolvedRequest: resolved,
+          credentials: [
+            { docRequestIndex: 0, record: mdocRecord },
+            { docRequestIndex: 1, record: otherMdocRecord },
+          ],
+        })
+
+        return { verificationSessionId: verificationSession.id, response }
+      }
+
+      const first = await createTwoDocumentResponse()
+      const second = await createTwoDocumentResponse()
+
+      const calls: Array<{ docType: string; sessionId?: string }> = []
+      agent.config.setTrustedIssuersForVerification(async (_agentContext, { verification }) => {
+        if (verification.type !== 'credential' || !(verification.credential instanceof Mdoc)) {
+          throw new Error('Expected the verification of an mdoc')
+        }
+
+        calls.push({
+          docType: verification.credential.docType,
+          sessionId: verification.mdocVerificationSessionRecord?.id,
+        })
+
+        return { trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }] }
+      })
+
+      await Promise.all([first, second].map((options) => agent.mdoc.verifyDcApiResponse({ ...options, origin })))
+
+      for (const { verificationSessionId } of [first, second]) {
+        expect(calls.filter(({ sessionId }) => sessionId === verificationSessionId)).toEqual([
+          { docType, sessionId: verificationSessionId },
+          { docType: otherDocType, sessionId: verificationSessionId },
+        ])
+      }
+      expect(calls).toHaveLength(4)
+    })
+
     test('calls getTrustedIssuersForVerification before the deprecated x509 callback', async () => {
       const { verificationSessionId, response } = await createResponse()
 
